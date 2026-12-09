@@ -24,6 +24,7 @@ ENV FASTEMBED_CACHE_PATH=/app/.cache/fastembed
 COPY backend/ /app/backend/
 
 EXPOSE 8000
+ENV PORT=8000
 
 # Production single-worker Uvicorn without auto-reload (preserves in-process telemetry & bounded ONNX RAM)
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--app-dir", "backend"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --app-dir backend"]

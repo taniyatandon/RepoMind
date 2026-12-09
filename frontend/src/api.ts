@@ -32,7 +32,10 @@ import {
   User,
 } from "./types";
 
-const API_BASE = "/api";
+// VITE_API_URL: Railway backend origin (e.g. https://<service>.up.railway.app), with or without a trailing /api.
+// Unset (local dev / docker compose) keeps the relative "/api" path handled by the Vite proxy.
+const RAW_API_URL = ((import.meta as any).env?.VITE_API_URL as string | undefined)?.trim().replace(/\/+$/, "") || "";
+const API_BASE = RAW_API_URL ? (RAW_API_URL.endsWith("/api") ? RAW_API_URL : `${RAW_API_URL}/api`) : "/api";
 
 export function getAuthToken(): string | null {
   return localStorage.getItem("repomind_token");
