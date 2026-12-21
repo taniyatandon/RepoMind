@@ -1,0 +1,129 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    container_name: repomind-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+      - qdrant_snapshots:/qdrant/snapshots
+    mem_limit: 512m
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD", "/usr/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: repomind-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=${DOCKER_DATABASE_URL:-sqlite:////app/data/repomind.db}
+      - OLLAMA_BASE_URL=${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set in .env or environment (generate a strong random 32+ character secret)}
+      - LLM_PRIMARY_PROVIDER=${LLM_PRIMARY_PROVIDER:-gemini}
+      - LLM_FALLBACK_PROVIDER=${LLM_FALLBACK_PROVIDER:-ollama}
+      - LLM_EXTERNAL_FALLBACK_ENABLED=${LLM_EXTERNAL_FALLBACK_ENABLED:-true}
+      - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-180}
+      - LLM_MAX_RETRIES=${LLM_MAX_RETRIES:-1}
+      # Vector store & Qdrant settings (container resolves Qdrant via Docker service DNS `qdrant:6333`)
+      - QDRANT_ENABLED=${QDRANT_ENABLED:-false}
+      - QDRANT_URL=${DOCKER_QDRANT_URL:-http://qdrant:6333}
+      - QDRANT_GRPC_PORT=${QDRANT_GRPC_PORT:-6334}
+      - QDRANT_PREFER_GRPC=${QDRANT_PREFER_GRPC:-true}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - QDRANT_VERIFY_TLS=${QDRANT_VERIFY_TLS:-true}
+      - QDRANT_CA_CERT_PATH=${QDRANT_CA_CERT_PATH:-}
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-repomind_chunks_minilm_384d_v3}
+      - QDRANT_COLLECTION_VERSION=${QDRANT_COLLECTION_VERSION:-minilm-384d-v3}
+      - QDRANT_VECTOR_SIZE=${QDRANT_VECTOR_SIZE:-384}
+      - QDRANT_TIMEOUT_SECONDS=${QDRANT_TIMEOUT_SECONDS:-2.0}
+      - QDRANT_RETRIEVAL_MODE=${QDRANT_RETRIEVAL_MODE:-shadow}
+      - QDRANT_SHADOW_TIMEOUT_SECONDS=${QDRANT_SHADOW_TIMEOUT_SECONDS:-2.5}
+      - QDRANT_SEARCH_PREFETCH_K=${QDRANT_SEARCH_PREFETCH_K:-150}
+      - QDRANT_CIRCUIT_BREAKER_THRESHOLD=${QDRANT_CIRCUIT_BREAKER_THRESHOLD:-3}
+      - QDRANT_CIRCUIT_BREAKER_COOLDOWN_SECONDS=${QDRANT_CIRCUIT_BREAKER_COOLDOWN_SECONDS:-30.0}
+      - MINILM_MODEL_NAME=${MINILM_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
+      - MINILM_WINDOW_MAX_TOKENS=${MINILM_WINDOW_MAX_TOKENS:-256}
+      - MINILM_WINDOW_OVERLAP_TOKENS=${MINILM_WINDOW_OVERLAP_TOKENS:-48}
+      - FASTEMBED_CACHE_PATH=${FASTEMBED_CACHE_PATH:-/app/.cache/fastembed}
+      - VECTOR_SYNC_ENABLED=${VECTOR_SYNC_ENABLED:-true}
+      - VECTOR_OUTBOX_MAX_PENDING=${VECTOR_OUTBOX_MAX_PENDING:-2000}
+      - VECTOR_OUTBOX_MAX_GLOBAL_PENDING=${VECTOR_OUTBOX_MAX_GLOBAL_PENDING:-50000}
+      - VECTOR_PASS3_ENABLED=${VECTOR_PASS3_ENABLED:-true}
+      - VECTOR_PASS3_SWEEP_INTERVAL_SECONDS=${VECTOR_PASS3_SWEEP_INTERVAL_SECONDS:-900.0}
+      - VECTOR_PASS3_RETRY_COOLDOWN_SECONDS=${VECTOR_PASS3_RETRY_COOLDOWN_SECONDS:-60.0}
+      - VECTOR_PASS3_LEASE_TTL_SECONDS=${VECTOR_PASS3_LEASE_TTL_SECONDS:-300.0}
+    volumes:
+      - sqlite_data:/app/data
+      - ./backups:/app/backups
+      - fastembed_cache:/app/.cache/fastembed
+    mem_limit: 1536m
+    cpus: 2.0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: repomind-frontend
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # Optional PostgreSQL service (activated via: docker compose --profile postgres up)
+  db:
+    image: postgres:16-alpine
+    container_name: repomind-postgres
+    restart: unless-stopped
+    profiles:
+      - postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-repomind}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-repomind}
+      POSTGRES_DB: ${POSTGRES_DB:-repomind}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-repomind}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  sqlite_data:
+  postgres_data:
+  qdrant_data:
+  qdrant_snapshots:
+  fastembed_cache:
