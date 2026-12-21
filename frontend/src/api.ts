@@ -37,8 +37,16 @@ import {
   User,
 } from "./types";
 
-const API_BASE =
-  import.meta.env.VITE_API_BASE_URL || "/api";
+// VITE_API_BASE_URL may be the backend origin (https://x.up.railway.app) or
+// the origin plus /api. Normalize so requests always hit `<origin>/api/...`
+// exactly once. Unset -> "/api" (local dev proxy / nginx).
+function resolveApiBase(raw: string | undefined): string {
+  const trimmed = (raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "/api";
+  return /\/api$/.test(trimmed) ? trimmed : `${trimmed}/api`;
+}
+
+const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE_URL);
 
 export function getAuthToken(): string | null {
   return localStorage.getItem("repomind_token");
